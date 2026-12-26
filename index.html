@@ -687,9 +687,15 @@ button:focus-visible{outline:3px solid #d6127e;outline-offset:2px}
 .tall b{display:block;font-size:22px;line-height:1.2;font-variant-numeric:tabular-nums}.tall span{font-size:14px}
 dialog{width:min(460px,calc(100% - 24px));max-height:80%;box-sizing:border-box;border:0;border-radius:14px;padding:16px;font:16px/1.4 system-ui,sans-serif;color:#13242e;background:#fff}
 dialog h2{margin:0 0 12px;font-size:22px}
-#liste{display:grid;gap:8px;margin-bottom:16px}
-#liste button{border-radius:10px;padding:10px 14px;text-align:left;background:#eaf0ee;color:#13242e;box-shadow:none}
-#liste small{display:block;font-size:14px;font-weight:400}
+#liste,#punkter{display:grid;gap:8px;margin-bottom:16px}
+#liste button,#punkter button{overflow-wrap:anywhere;border-radius:10px;padding:10px 14px;text-align:left;background:#eaf0ee;color:#13242e;box-shadow:none}
+#liste small,#punkter small{display:block;font-size:14px;font-weight:400}
+.rad>button{padding:0 8px}
+#pktHvor{font-size:22px;font-weight:700;line-height:1.2}
+#pktNavn{overflow-wrap:anywhere}
+.pin svg{display:block;filter:drop-shadow(0 1px 2px #0007)}
+label{display:block;margin-bottom:4px}
+input{width:100%;box-sizing:border-box;min-height:48px;padding:0 12px;border:1px solid #6b7880;border-radius:10px;font:16px system-ui,sans-serif;color:#13242e;background:#fff}
 .leaflet-top{top:env(safe-area-inset-top)}
 [hidden]{display:none!important}
 </style></head><body>
@@ -706,9 +712,19 @@ dialog h2{margin:0 0 12px;font-size:22px}
     <div class="tall"><div><b id="visTid"></b><span>tid</span></div><div><b id="visKm"></b><span>km</span></div><div><b id="visOpp"></b><span>meter opp</span></div></div>
     <div class="rad"><button id="slett" class="lys">Slett</button><button id="gpx" class="lys">Eksporter</button><button id="lukk">Lukk</button></div>
   </div>
-  <div class="rad"><button id="tur" disabled>Start tur</button><button id="mine" class="lys">Mine turer</button></div>
+  <div id="pkt" class="kort" hidden>
+    <p id="pktNavn"></p>
+    <p id="pktHvor"></p>
+    <p id="pktInfo"></p>
+    <div class="rad"><button id="pktSlett" class="lys">Slett</button><button id="pktGpx" class="lys">Eksporter</button><button id="pktLukk">Lukk</button></div>
+  </div>
+  <div class="rad"><button id="tur" disabled>Start tur</button><button id="lagre" class="lys" disabled>Lagre punkt</button><button id="mine" class="lys">Lagret</button></div>
 </div>
-<dialog id="dlg" aria-labelledby="dlgT"><h2 id="dlgT">Mine turer</h2><div id="liste"></div><button id="dlgLukk">Lukk</button></dialog>
+<dialog id="nytt" aria-labelledby="nyttT"><form id="nyttForm"><h2 id="nyttT">Lagre punkt</h2>
+  <label for="navn">Navn</label><input id="navn" maxlength="60" autocomplete="off">
+  <p id="nyttInfo" role="status"></p>
+  <div class="rad"><button type="button" id="avbryt" class="lys">Avbryt</button><button id="nyttOk">Lagre</button></div></form></dialog>
+<dialog id="dlg" aria-label="Lagret"><h2>Mine punkter</h2><div id="punkter"></div><h2>Mine turer</h2><div id="liste"></div><button id="dlgLukk">Lukk</button></dialog>
 <script>/* @preserve
  * Leaflet 1.9.4, a JS library for interactive maps. https://leafletjs.com
  * (c) 2010-2023 Vladimir Agafonkin, (c) 2010-2011 CloudMade
@@ -814,6 +830,7 @@ function showRec() {
 }
 function close() { vist = null; $('vis').hidden = true; visLine.setLatLngs([]); }
 function open(t) {
+  closePkt();
   vist = t; follow = false; me.hidden = !dot;
   $('visNavn').textContent = when(t); stats('vis', t); $('vis').hidden = false;
   visLine.setLatLngs(latlngs(t));
@@ -864,17 +881,104 @@ ${pts.join('\n')}
 </gpx>
 `;
 }
-$('gpx').onclick = async () => {
-  const d = new Date(vist.start), two = n => String(n).padStart(2, '0');
-  const name = `tur-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}.gpx`;
-  const file = new File([gpx(vist)], name, {type: 'application/gpx+xml'});
+async function send(name, xml) {
+  const file = new File([xml], name + '.gpx', {type: 'application/gpx+xml'});
   // Delemenyen der den finnes, ellers vanlig nedlasting.
   if (navigator.canShare?.({files: [file]})) {
     try { await navigator.share({files: [file]}); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
   const a = document.createElement('a'), url = URL.createObjectURL(file);
-  a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+  a.href = url; a.download = file.name; document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+$('gpx').onclick = () => {
+  const d = new Date(vist.start), two = n => String(n).padStart(2, '0');
+  send(`tur-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`, gpx(vist));
+};
+
+// ---- Punkter: [{id, navn, lat, lng, tid, z}] ----
+const PKT = 'hoydekart.punkter';
+let punkter = read(PKT, []), valgt = null, nytt = null, posTid = 0;
+const pins = L.layerGroup().addTo(map);
+const veiLinje = L.polyline([], {color: '#1f5fd0', weight: 3, dashArray: '6 8', interactive: false}).addTo(map);
+const pinIcon = L.divIcon({className: 'pin', iconSize: [36, 44], iconAnchor: [18, 43],
+  html: '<svg width="36" height="44" viewBox="0 0 36 44" aria-hidden="true"><path d="M18 43C8 30 3 24 3 17a15 15 0 0 1 30 0c0 7-5 13-15 26z" fill="#1f5fd0" stroke="#fff" stroke-width="2.5"/><circle cx="18" cy="17" r="5.5" fill="#fff"/></svg>'});
+function drawPins() {
+  pins.clearLayers();
+  for (const q of punkter) L.marker([q.lat, q.lng], {icon: pinIcon, title: q.navn, alt: q.navn}).on('click', () => openPkt(q)).addTo(pins);
+}
+const far = m => m < 1000 ? Math.round(m) + ' m' : (m / 1000).toLocaleString('nb-NO', {maximumFractionDigits: 1}) + ' km';
+function heading(a, b) {
+  const k = Math.PI / 180, dl = (b.lng - a.lng) * k, y = Math.sin(dl) * Math.cos(b.lat * k),
+    x = Math.cos(a.lat * k) * Math.sin(b.lat * k) - Math.sin(a.lat * k) * Math.cos(b.lat * k) * Math.cos(dl);
+  return ['nord', 'nordøst', 'øst', 'sørøst', 'sør', 'sørvest', 'vest', 'nordvest'][Math.round((Math.atan2(y, x) / k + 360) / 45) % 8];
+}
+function showWay() {
+  const q = valgt, me = pos && {lat: pos.latitude, lng: pos.longitude};
+  const m = me ? map.distance(me, q) : null;
+  $('pktHvor').textContent = m == null ? 'Venter på posisjonen din …'
+    : m <= Math.max(10, Math.min(pos.accuracy, 30)) ? 'Du er ved punktet' : far(m) + ' mot ' + heading(me, q);
+  $('pktInfo').textContent = (q.z == null ? '' : Math.round(q.z) + ' moh. · ') + q.lat.toFixed(5) + ', ' + q.lng.toFixed(5);
+  veiLinje.setLatLngs(me ? [me, q] : []);
+}
+async function height4(q) {
+  if (q.z != null) return;
+  try { q.z = await terrain(q); } catch { return; } // uten dekning: prøves igjen når punktet åpnes
+  write(PKT, punkter);
+  if (valgt === q) showWay();
+}
+function closePkt() { valgt = null; $('pkt').hidden = true; veiLinje.setLatLngs([]); }
+function openPkt(q) {
+  close();
+  valgt = q; follow = false; me.hidden = !dot;
+  $('pktNavn').textContent = q.navn; $('pkt').hidden = false; showWay();
+  map.fitBounds(L.latLngBounds(pos ? [[pos.latitude, pos.longitude], [q.lat, q.lng]] : [[q.lat, q.lng]]),
+    {paddingTopLeft: [40, 70], paddingBottomRight: [40, tur ? 400 : 300], maxZoom: 16});
+  height4(q);
+}
+$('lagre').onclick = () => {
+  const mitt = nytt = {c: pos};
+  const info = () => {
+    $('nyttInfo').textContent = `Nøyaktighet: ± ${Math.round(mitt.c.accuracy)} m.` + (mitt.c.accuracy > 35 ? ' Vent gjerne litt, eller gå ut i det fri, for et mer nøyaktig punkt.' : '');
+    $('nyttOk').disabled = false;
+  };
+  $('navn').value = 'Punkt ' + (punkter.length + 1);
+  if (Date.now() - posTid < 30000) info();
+  else { // posisjonen kan være gammel, for eksempel etter at mobilen har vært låst
+    $('nyttOk').disabled = true; $('nyttInfo').textContent = 'Oppdaterer posisjonen …';
+    navigator.geolocation.getCurrentPosition(g => { mitt.c = g.coords; if (nytt === mitt) info(); },
+      () => { if (nytt === mitt) $('nyttInfo').textContent = 'Finner ikke posisjonen din nå. Avbryt, og prøv igjen litt senere.'; },
+      {enableHighAccuracy: true, maximumAge: 2000, timeout: 20000});
+  }
+  $('nytt').showModal(); $('navn').select();
+};
+$('avbryt').onclick = () => $('nytt').close();
+$('nytt').addEventListener('close', () => { nytt = null; });
+$('nyttForm').onsubmit = e => {
+  e.preventDefault();
+  if (!nytt || $('nyttOk').disabled) return;
+  const c = nytt.c, tid = Date.now();
+  const q = {id: tid, navn: $('navn').value.trim() || 'Punkt', lat: +c.latitude.toFixed(6), lng: +c.longitude.toFixed(6), tid, z: null};
+  if (!write(PKT, [q, ...punkter])) { $('nyttInfo').textContent = 'Får ikke lagret punktet på denne enheten. Slett en gammel tur, og prøv igjen.'; return; }
+  punkter.unshift(q);
+  $('nytt').close(); drawPins(); height4(q);
+  say(`«${q.navn}» er lagret.`);
+  setTimeout(() => { if (msg.textContent === `«${q.navn}» er lagret.`) say(''); }, 4000);
+};
+$('pktLukk').onclick = closePkt;
+$('pktSlett').onclick = () => {
+  if (!confirm(`Vil du slette «${valgt.navn}» for godt?`)) return;
+  punkter = punkter.filter(q => q !== valgt);
+  write(PKT, punkter); closePkt(); drawPins();
+};
+const xmlEsc = t => t.replace(/[\u0000-\u001f]/g, ' ').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+$('pktGpx').onclick = () => {
+  const q = valgt;
+  send(q.navn.replace(/æ/gi, 'ae').replace(/ø/gi, 'o').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'punkt', `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Høyden min" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="${q.lat}" lon="${q.lng}">${q.z == null ? '' : `<ele>${q.z}</ele>`}<time>${new Date(q.tid).toISOString()}</time><name>${xmlEsc(q.navn)}</name></wpt>
+</gpx>
+`);
 };
 $('mine').onclick = () => {
   const all = read('hoydekart.turer', []);
@@ -885,6 +989,14 @@ $('mine').onclick = () => {
     b.onclick = () => { $('dlg').close(); open(t); };
     return b;
   }));
+  $('punkter').replaceChildren(...punkter.map(q => {
+    const b = document.createElement('button'), s = document.createElement('small');
+    s.textContent = (pos ? far(map.distance([pos.latitude, pos.longitude], [q.lat, q.lng])) + ' unna · ' : '') + when({start: q.tid});
+    b.append(q.navn, s);
+    b.onclick = () => { $('dlg').close(); openPkt(q); };
+    return b;
+  }));
+  if (!punkter.length) $('punkter').textContent = 'Du har ingen lagrede punkter ennå. Trykk «Lagre punkt» der du står.';
   if (!all.length) $('liste').textContent = 'Du har ingen lagrede turer ennå. Trykk «Start tur» for å registrere den første.';
   $('dlg').showModal();
 };
@@ -902,7 +1014,7 @@ async function terrain(p) {
 }
 
 async function onPos({coords: c}) {
-  pos = c; $('tur').disabled = false;
+  pos = c; posTid = Date.now(); $('tur').disabled = $('lagre').disabled = false;
   const p = L.latLng(c.latitude, c.longitude);
   if (!dot) {
     ring = L.circle(p, {radius: c.accuracy, color: '#d6127e', weight: 1, fillOpacity: .1, interactive: false}).addTo(map);
@@ -913,8 +1025,9 @@ async function onPos({coords: c}) {
     dot.setLatLng(p); ring.setLatLng(p).setRadius(c.accuracy);
     if (follow) map.panTo(p);
   }
-  say('');
+  if (!msg.textContent.endsWith('er lagret.')) say('');
   if (tur) addPoint(c);
+  if (valgt) showWay();
   // Nytt oppslag etter 5 meters bevegelse, høyst hvert 3. sekund.
   if (busy || Date.now() - lastTry < 3000 || (last && last.distanceTo(p) < 5)) return;
   busy = true; lastTry = Date.now();
@@ -932,7 +1045,7 @@ function onErr(e) {
 map.on('dragstart', () => { follow = false; me.hidden = !dot; });
 me.onclick = () => { follow = true; me.hidden = true; map.setView(dot.getLatLng(), Math.max(map.getZoom(), 15)); };
 
-showRec(); awake(); // fortsetter en tur som pågikk da siden ble lukket
+drawPins(); showRec(); awake(); // fortsetter en tur som pågikk da siden ble lukket
 if (!window.isSecureContext) say('Siden må åpnes med https for å kunne bruke posisjonen din.');
 else if (!navigator.geolocation) say('Nettleseren støtter ikke posisjon.');
 else navigator.geolocation.watchPosition(onPos, onErr, {enableHighAccuracy: true, maximumAge: 2000, timeout: 20000});

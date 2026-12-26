@@ -672,12 +672,43 @@ html,body,#map{height:100%;margin:0}
 .leaflet-tooltip.h::before{border-right-color:#13242e}
 .h small{display:block;font-size:13px;font-weight:400}
 #msg{position:fixed;z-index:1000;top:calc(12px + env(safe-area-inset-top));left:16px;right:16px;max-width:420px;margin:auto;box-sizing:border-box;padding:12px 16px;border-radius:10px;background:#fff;color:#13242e;font:16px/1.4 system-ui,sans-serif;box-shadow:0 2px 10px #0005}
-#me{position:fixed;z-index:1000;right:16px;bottom:calc(36px + env(safe-area-inset-bottom));min-height:48px;padding:0 18px;border:0;border-radius:24px;background:#13242e;color:#fff;font:600 16px system-ui,sans-serif;box-shadow:0 2px 8px #0006}
+#ui{position:fixed;z-index:1000;left:12px;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:460px;margin:auto;display:grid;gap:10px;pointer-events:none;font:16px/1.4 system-ui,sans-serif;color:#13242e}
+#ui>*{pointer-events:auto}
+#me{justify-self:end}
+button{min-height:48px;padding:0 18px;border:0;border-radius:24px;background:#13242e;color:#fff;font:600 16px system-ui,sans-serif;box-shadow:0 2px 8px #0006;touch-action:manipulation}
+button:disabled{background:#6b7880}
+button.lys{background:#fff;color:#13242e}
+button.stopp{background:#c4121f}
+button:focus-visible{outline:3px solid #d6127e;outline-offset:2px}
+.rad{display:flex;gap:10px}.rad button{flex:1}
+.kort{background:#fff;border-radius:14px;padding:12px 16px;box-shadow:0 2px 10px #0005}
+.kort p{margin:0 0 6px}.kort .rad{margin-top:12px}
+.tall{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tall b{display:block;font-size:22px;line-height:1.2;font-variant-numeric:tabular-nums}.tall span{font-size:14px}
+dialog{width:min(460px,calc(100% - 24px));max-height:80%;box-sizing:border-box;border:0;border-radius:14px;padding:16px;font:16px/1.4 system-ui,sans-serif;color:#13242e;background:#fff}
+dialog h2{margin:0 0 12px;font-size:22px}
+#liste{display:grid;gap:8px;margin-bottom:16px}
+#liste button{border-radius:10px;padding:10px 14px;text-align:left;background:#eaf0ee;color:#13242e;box-shadow:none}
+#liste small{display:block;font-size:14px;font-weight:400}
+.leaflet-top{top:env(safe-area-inset-top)}
 [hidden]{display:none!important}
 </style></head><body>
 <div id="map"></div>
 <div id="msg" role="status">Finner posisjonen din …</div>
-<button id="me" hidden>Følg meg</button>
+<div id="ui">
+  <button id="me" hidden>Følg meg</button>
+  <div id="na" class="kort" hidden>
+    <p id="naNavn">Tur pågår. La skjermen være på.</p>
+    <div class="tall"><div><b id="naTid"></b><span>tid</span></div><div><b id="naKm"></b><span>km</span></div><div><b id="naOpp"></b><span>meter opp</span></div></div>
+  </div>
+  <div id="vis" class="kort" hidden>
+    <p id="visNavn"></p>
+    <div class="tall"><div><b id="visTid"></b><span>tid</span></div><div><b id="visKm"></b><span>km</span></div><div><b id="visOpp"></b><span>meter opp</span></div></div>
+    <div class="rad"><button id="slett" class="lys">Slett</button><button id="lukk">Lukk</button></div>
+  </div>
+  <div class="rad"><button id="tur" disabled>Start tur</button><button id="mine" class="lys">Mine turer</button></div>
+</div>
+<dialog id="dlg" aria-labelledby="dlgT"><h2 id="dlgT">Mine turer</h2><div id="liste"></div><button id="dlgLukk">Lukk</button></dialog>
 <script>/* @preserve
  * Leaflet 1.9.4, a JS library for interactive maps. https://leafletjs.com
  * (c) 2010-2023 Vladimir Agafonkin, (c) 2010-2011 CloudMade
@@ -688,6 +719,7 @@ html,body,#map{height:100%;margin:0}
 {
 const $ = id => document.getElementById(id), msg = $('msg'), me = $('me');
 const map = L.map('map', {zoomControl: false}).setView([64.5, 12], 5);
+map.attributionControl.setPosition('topright');
 L.tileLayer('https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/{z}/{y}/{x}.png',
   {maxZoom: 18, attribution: '© <a href="https://www.kartverket.no">Kartverket</a>'}).addTo(map);
 
@@ -695,6 +727,143 @@ let dot, ring, follow = true, last = null, lastTry = 0, busy = false, height = n
 const say = t => { msg.textContent = t || ''; msg.hidden = !t; };
 const label = (m, note) => dot.setTooltipContent(
   (m == null ? '–' : Math.round(m) + ' moh.') + (note ? '<small>' + note + '</small>' : ''));
+
+// ---- Turer. Lagres bare i nettleseren på denne enheten. ----
+// En tur er {start, slutt, p: [[breddegrad, lengdegrad, tid, høyde eller null], …]}
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const write = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+let pos = null, tur = read('hoydekart.pagaende', null), vist = null, lock = null;
+const line = (color, weight) => L.polyline([], {color, weight, interactive: false}).addTo(map);
+const visLine = line('#1f5fd0', 5), turLine = line('#d6127e', 5);
+const latlngs = t => t.p.map(q => [q[0], q[1]]);
+
+const dist = (a, b) => map.distance([a[0], a[1]], [b[0], b[1]]);
+function meters(t) {
+  let m = 0;
+  for (let i = 1; i < t.p.length; i++) m += dist(t.p[i - 1], t.p[i]);
+  return m;
+}
+// Stigning. Endringer under 3 meter regnes som støy.
+function climb(t) {
+  let up = 0, ref = null;
+  for (const [, , , z] of t.p) {
+    if (z == null) continue;
+    if (ref == null) ref = z;
+    else if (z - ref >= 3) { up += z - ref; ref = z; }
+    else if (ref - z >= 3) ref = z;
+  }
+  return ref == null ? null : up;
+}
+const clock = ms => {
+  const s = Math.max(0, Math.floor(ms / 1000)), two = n => String(n).padStart(2, '0');
+  return Math.floor(s / 3600) + ':' + two(Math.floor(s / 60) % 60) + ':' + two(s % 60);
+};
+const km = t => (meters(t) / 1000).toLocaleString('nb-NO', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const when = t => new Date(t.start).toLocaleString('nb-NO', {dateStyle: 'long', timeStyle: 'short'});
+function stats(id, t) {
+  const up = climb(t);
+  $(id + 'Tid').textContent = clock((t.slutt || Date.now()) - t.start);
+  $(id + 'Km').textContent = km(t);
+  $(id + 'Opp').textContent = up == null ? '–' : Math.round(up);
+}
+
+function addPoint(c) {
+  if (c.accuracy > 35) return; // for unøyaktig til å tegnes
+  const prev = tur.p.at(-1), q = [+c.latitude.toFixed(6), +c.longitude.toFixed(6), Date.now(), null];
+  if (prev && dist(prev, q) < Math.max(8, c.accuracy / 2)) return;
+  tur.p.push(q); turLine.addLatLng([q[0], q[1]]);
+  if (!write('hoydekart.pagaende', tur)) say('Får ikke lagret turen på denne enheten. Ikke lukk siden.');
+  stats('na', tur);
+  fill(tur);
+}
+
+// Henter manglende høyder, opptil 50 punkter om gangen. Uten dekning prøves det igjen senere.
+let filling = false;
+async function fill(t) {
+  if (filling) return;
+  filling = true;
+  try {
+    for (let hull; (hull = t.p.filter(q => q[3] === null).slice(0, 50)).length;) {
+      const list = JSON.stringify(hull.map(q => [q[1], q[0]]));
+      const r = await fetch('https://ws.geonorge.no/hoydedata/v1/punkt?koordsys=4258&punkter=' + encodeURIComponent(list),
+        {signal: AbortSignal.timeout(10000)});
+      if (!r.ok) throw Error(r.status);
+      const got = (await r.json()).punkter;
+      if (got?.length !== hull.length) throw Error('Uventet svar');
+      hull.forEach((q, i) => { q[3] = Number.isFinite(got[i].z) ? got[i].z : undefined; }); // undefined: ingen høyde her
+    }
+  } catch { /* prøver igjen ved neste punkt eller når turen åpnes */ }
+  filling = false;
+  if (t === tur) { write('hoydekart.pagaende', tur); stats('na', tur); }
+  else {
+    const all = read('hoydekart.turer', []), i = all.findIndex(x => x.start === t.start);
+    if (i >= 0) { all[i] = t; write('hoydekart.turer', all); }
+    if (vist?.start === t.start) stats('vis', t);
+  }
+}
+
+async function awake() {
+  try { if (tur && document.visibilityState === 'visible') lock = await navigator.wakeLock?.request('screen'); } catch { /* ikke støttet */ }
+}
+function showRec() {
+  $('na').hidden = !tur;
+  $('tur').textContent = tur ? 'Stopp tur' : 'Start tur';
+  $('tur').classList.toggle('stopp', !!tur);
+  turLine.setLatLngs(tur ? latlngs(tur) : []);
+  if (tur) stats('na', tur);
+}
+function close() { vist = null; $('vis').hidden = true; visLine.setLatLngs([]); }
+function open(t) {
+  vist = t; follow = false; me.hidden = !dot;
+  $('visNavn').textContent = when(t); stats('vis', t); $('vis').hidden = false;
+  visLine.setLatLngs(latlngs(t));
+  map.fitBounds(visLine.getBounds(), {paddingTopLeft: [40, 60], paddingBottomRight: [40, 260], maxZoom: 17});
+  fill(t);
+}
+
+$('tur').onclick = () => {
+  if (!tur) {
+    close();
+    tur = {start: Date.now(), slutt: null, p: []};
+    write('hoydekart.pagaende', tur);
+    showRec(); addPoint(pos); awake();
+    if (dot) me.onclick();
+    return;
+  }
+  if (!confirm('Vil du stoppe turen?')) return;
+  const t = tur;
+  t.slutt = Date.now();
+  if (t.p.length > 1 && !write('hoydekart.turer', [t, ...read('hoydekart.turer', [])])) {
+    t.slutt = null;
+    say('Får ikke lagret turen. Slett en gammel tur, og prøv igjen.');
+    return;
+  }
+  tur = null; write('hoydekart.pagaende', null);
+  lock?.release().catch(() => {}); lock = null;
+  showRec();
+  if (t.p.length > 1) open(t); else say('Turen ble ikke lagret, fordi du ikke har flyttet deg.');
+};
+$('lukk').onclick = close;
+$('slett').onclick = () => {
+  if (!confirm('Vil du slette denne turen for godt?')) return;
+  write('hoydekart.turer', read('hoydekart.turer', []).filter(x => x.start !== vist.start));
+  close();
+};
+$('mine').onclick = () => {
+  const all = read('hoydekart.turer', []);
+  $('liste').replaceChildren(...all.map(t => {
+    const b = document.createElement('button'), s = document.createElement('small');
+    s.textContent = km(t) + ' km · ' + clock(t.slutt - t.start);
+    b.append(when(t), s);
+    b.onclick = () => { $('dlg').close(); open(t); };
+    return b;
+  }));
+  if (!all.length) $('liste').textContent = 'Du har ingen lagrede turer ennå. Trykk «Start tur» for å registrere den første.';
+  $('dlg').showModal();
+};
+$('dlgLukk').onclick = () => $('dlg').close();
+document.addEventListener('visibilitychange', awake);
+setInterval(() => { if (tur) $('naTid').textContent = clock(Date.now() - tur.start); }, 1000);
 
 // Terrenghøyde fra Kartverket. Gir null utenfor dekningsområdet.
 async function terrain(p) {
@@ -706,6 +875,7 @@ async function terrain(p) {
 }
 
 async function onPos({coords: c}) {
+  pos = c; $('tur').disabled = false;
   const p = L.latLng(c.latitude, c.longitude);
   if (!dot) {
     ring = L.circle(p, {radius: c.accuracy, color: '#d6127e', weight: 1, fillOpacity: .1, interactive: false}).addTo(map);
@@ -717,6 +887,7 @@ async function onPos({coords: c}) {
     if (follow) map.panTo(p);
   }
   say('');
+  if (tur) addPoint(c);
   // Nytt oppslag etter 5 meters bevegelse, høyst hvert 3. sekund.
   if (busy || Date.now() - lastTry < 3000 || (last && last.distanceTo(p) < 5)) return;
   busy = true; lastTry = Date.now();
@@ -734,6 +905,7 @@ function onErr(e) {
 map.on('dragstart', () => { follow = false; me.hidden = !dot; });
 me.onclick = () => { follow = true; me.hidden = true; map.setView(dot.getLatLng(), Math.max(map.getZoom(), 15)); };
 
+showRec(); awake(); // fortsetter en tur som pågikk da siden ble lukket
 if (!window.isSecureContext) say('Siden må åpnes med https for å kunne bruke posisjonen din.');
 else if (!navigator.geolocation) say('Nettleseren støtter ikke posisjon.');
 else navigator.geolocation.watchPosition(onPos, onErr, {enableHighAccuracy: true, maximumAge: 2000, timeout: 20000});

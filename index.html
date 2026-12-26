@@ -692,7 +692,7 @@ dialog h2{margin:0 0 12px;font-size:22px}
 #liste small,#punkter small{display:block;font-size:14px;font-weight:400}
 .rad>button{padding:0 8px}
 #pktHvor{font-size:22px;font-weight:700;line-height:1.2}
-#pktNavn{overflow-wrap:anywhere}
+#visNavn,#pktNavn,#liste button{overflow-wrap:anywhere}
 .pin svg{display:block;filter:drop-shadow(0 1px 2px #0007)}
 label{display:block;margin-bottom:4px}
 input{width:100%;box-sizing:border-box;min-height:48px;padding:0 12px;border:1px solid #6b7880;border-radius:10px;font:16px system-ui,sans-serif;color:#13242e;background:#fff}
@@ -724,7 +724,7 @@ input{width:100%;box-sizing:border-box;min-height:48px;padding:0 12px;border:1px
   <label for="navn">Navn</label><input id="navn" maxlength="60" autocomplete="off">
   <p id="nyttInfo" role="status"></p>
   <div class="rad"><button type="button" id="avbryt" class="lys">Avbryt</button><button id="nyttOk">Lagre</button></div></form></dialog>
-<dialog id="dlg" aria-label="Lagret"><h2>Mine punkter</h2><div id="punkter"></div><h2>Mine turer</h2><div id="liste"></div><button id="dlgLukk">Lukk</button></dialog>
+<dialog id="dlg" aria-label="Lagret"><h2>Mine punkter</h2><div id="punkter"></div><h2>Mine turer</h2><div id="liste"></div><p id="impInfo" role="status"></p><div class="rad"><button id="imp" class="lys">Importer GPX</button><button id="dlgLukk">Lukk</button></div><input id="fil" type="file" multiple hidden aria-label="GPX-fil"></dialog>
 <script>/* @preserve
  * Leaflet 1.9.4, a JS library for interactive maps. https://leafletjs.com
  * (c) 2010-2023 Vladimir Agafonkin, (c) 2010-2011 CloudMade
@@ -740,12 +740,16 @@ L.tileLayer('https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/
   {maxZoom: 18, attribution: '© <a href="https://www.kartverket.no">Kartverket</a>'}).addTo(map);
 
 let dot, ring, follow = true, last = null, lastTry = 0, busy = false, height = null;
+let flashTil = 0;
+const flash = t => { say(t); flashTil = Date.now() + 5000; setTimeout(() => { if (msg.textContent === t) say(''); }, 5000); };
 const say = t => { msg.textContent = t || ''; msg.hidden = !t; };
 const label = (m, note) => dot.setTooltipContent(
   (m == null ? '–' : Math.round(m) + ' moh.') + (note ? '<small>' + note + '</small>' : ''));
 
 // ---- Turer. Lagres bare i nettleseren på denne enheten. ----
 // En tur er {start, slutt, p: [[breddegrad, lengdegrad, tid, høyde eller null], …]}
+// Importerte turer har også id og navn. Tider er null når filen mangler dem.
+const key = t => t.id ?? t.start;
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const write = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 let pos = null, tur = read('hoydekart.pagaende', null), vist = null, lock = null;
@@ -775,10 +779,11 @@ const clock = ms => {
   return Math.floor(s / 3600) + ':' + two(Math.floor(s / 60) % 60) + ':' + two(s % 60);
 };
 const km = t => (meters(t) / 1000).toLocaleString('nb-NO', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-const when = t => new Date(t.start).toLocaleString('nb-NO', {dateStyle: 'long', timeStyle: 'short'});
+const when = t => t.start == null ? 'Uten tidspunkt' : new Date(t.start).toLocaleString('nb-NO', {dateStyle: 'long', timeStyle: 'short'});
+const took = t => t.start == null ? '–' : clock((t.slutt || Date.now()) - t.start);
 function stats(id, t) {
   const up = climb(t);
-  $(id + 'Tid').textContent = clock((t.slutt || Date.now()) - t.start);
+  $(id + 'Tid').textContent = took(t);
   $(id + 'Km').textContent = km(t);
   $(id + 'Opp').textContent = up == null ? '–' : Math.round(up);
 }
@@ -812,9 +817,9 @@ async function fill(t) {
   filling = false;
   if (t === tur) { write('hoydekart.pagaende', tur); stats('na', tur); }
   else {
-    const all = read('hoydekart.turer', []), i = all.findIndex(x => x.start === t.start);
+    const all = read('hoydekart.turer', []), i = all.findIndex(x => key(x) === key(t));
     if (i >= 0) { all[i] = t; write('hoydekart.turer', all); }
-    if (vist?.start === t.start) stats('vis', t);
+    if (vist && key(vist) === key(t)) stats('vis', t);
   }
 }
 
@@ -832,7 +837,7 @@ function close() { vist = null; $('vis').hidden = true; visLine.setLatLngs([]); 
 function open(t) {
   closePkt();
   vist = t; follow = false; me.hidden = !dot;
-  $('visNavn').textContent = when(t); stats('vis', t); $('vis').hidden = false;
+  $('visNavn').textContent = t.navn ? t.navn + ' · ' + when(t) : when(t); stats('vis', t); $('vis').hidden = false;
   visLine.setLatLngs(latlngs(t));
   map.fitBounds(visLine.getBounds(), {paddingTopLeft: [40, 60], paddingBottomRight: [40, 260], maxZoom: 17});
   fill(t);
@@ -863,17 +868,17 @@ $('tur').onclick = () => {
 $('lukk').onclick = close;
 $('slett').onclick = () => {
   if (!confirm('Vil du slette denne turen for godt?')) return;
-  write('hoydekart.turer', read('hoydekart.turer', []).filter(x => x.start !== vist.start));
+  write('hoydekart.turer', read('hoydekart.turer', []).filter(x => key(x) !== key(vist)));
   close();
 };
 // ---- Eksport som GPX ----
+const stamp = tid => tid == null ? '' : `<time>${new Date(tid).toISOString()}</time>`;
 function gpx(t) {
-  const pts = t.p.map(([lat, lng, tid, z]) => `      <trkpt lat="${lat}" lon="${lng}">${z == null ? '' : `<ele>${z}</ele>`}<time>${new Date(tid).toISOString()}</time></trkpt>`);
+  const pts = t.p.map(([lat, lng, tid, z]) => `      <trkpt lat="${lat}" lon="${lng}">${z == null ? '' : `<ele>${z}</ele>`}${stamp(tid)}</trkpt>`);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="Høyden min" xmlns="http://www.topografix.com/GPX/1/1">
-  <metadata><time>${new Date(t.start).toISOString()}</time></metadata>
   <trk>
-    <name>Tur ${when(t)}</name>
+    <name>${xmlEsc(t.navn || 'Tur ' + when(t))}</name>
     <trkseg>
 ${pts.join('\n')}
     </trkseg>
@@ -881,6 +886,7 @@ ${pts.join('\n')}
 </gpx>
 `;
 }
+const slug = t => t.replace(/æ/gi, 'ae').replace(/ø/gi, 'o').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '');
 async function send(name, xml) {
   const file = new File([xml], name + '.gpx', {type: 'application/gpx+xml'});
   // Delemenyen der den finnes, ellers vanlig nedlasting.
@@ -892,6 +898,7 @@ async function send(name, xml) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 $('gpx').onclick = () => {
+  if (vist.navn) return send(slug(vist.navn) || 'tur', gpx(vist));
   const d = new Date(vist.start), two = n => String(n).padStart(2, '0');
   send(`tur-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`, gpx(vist));
 };
@@ -962,8 +969,7 @@ $('nyttForm').onsubmit = e => {
   if (!write(PKT, [q, ...punkter])) { $('nyttInfo').textContent = 'Får ikke lagret punktet på denne enheten. Slett en gammel tur, og prøv igjen.'; return; }
   punkter.unshift(q);
   $('nytt').close(); drawPins(); height4(q);
-  say(`«${q.navn}» er lagret.`);
-  setTimeout(() => { if (msg.textContent === `«${q.navn}» er lagret.`) say(''); }, 4000);
+  flash(`«${q.navn}» er lagret.`);
 };
 $('pktLukk').onclick = closePkt;
 $('pktSlett').onclick = () => {
@@ -974,18 +980,83 @@ $('pktSlett').onclick = () => {
 const xmlEsc = t => t.replace(/[\u0000-\u001f]/g, ' ').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 $('pktGpx').onclick = () => {
   const q = valgt;
-  send(q.navn.replace(/æ/gi, 'ae').replace(/ø/gi, 'o').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'punkt', `<?xml version="1.0" encoding="UTF-8"?>
+  send(slug(q.navn) || 'punkt', `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="Høyden min" xmlns="http://www.topografix.com/GPX/1/1">
-  <wpt lat="${q.lat}" lon="${q.lng}">${q.z == null ? '' : `<ele>${q.z}</ele>`}<time>${new Date(q.tid).toISOString()}</time><name>${xmlEsc(q.navn)}</name></wpt>
+  <wpt lat="${q.lat}" lon="${q.lng}">${q.z == null ? '' : `<ele>${q.z}</ele>`}${stamp(q.tid)}<name>${xmlEsc(q.navn)}</name></wpt>
 </gpx>
 `);
 };
+// ---- Import av GPX ----
+function parseGpx(text) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.querySelector('parsererror') || doc.documentElement.localName !== 'gpx') throw Error('Ikke GPX');
+  const all = (el, tag) => [...el.getElementsByTagNameNS('*', tag)];
+  const sub = (el, tag) => [...el.children].find(x => x.localName === tag)?.textContent.trim() || '';
+  const pt = el => {
+    const lat = parseFloat(el.getAttribute('lat')), lng = parseFloat(el.getAttribute('lon'));
+    if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return null;
+    const tid = Date.parse(sub(el, 'time')), z = parseFloat(sub(el, 'ele'));
+    return [+lat.toFixed(6), +lng.toFixed(6), Number.isFinite(tid) ? tid : null, Number.isFinite(z) ? z : null];
+  };
+  const pkt = all(doc, 'wpt').flatMap(el => {
+    const q = pt(el);
+    return q ? [{id: crypto.randomUUID(), navn: sub(el, 'name').slice(0, 60) || 'Punkt', lat: q[0], lng: q[1], tid: q[2], z: q[3]}] : [];
+  });
+  const turer = [...all(doc, 'trk').map(el => [el, 'trkpt']), ...all(doc, 'rte').map(el => [el, 'rtept'])].flatMap(([el, tag]) => {
+    const raw = all(el, tag).map(pt).filter(Boolean), p = [];
+    // Punkter tettere enn 5 meter tas bort, så lange turer får plass.
+    raw.forEach((q, i) => { if (!p.length || i === raw.length - 1 || dist(p.at(-1), q) >= 5) p.push(q); });
+    if (p.length < 2) return [];
+    const tider = p.map(q => q[2]).filter(x => x != null);
+    const start = tider[0] ?? null, navn = sub(el, 'name').slice(0, 60) || 'Importert tur';
+    // Turer eksportert herfra heter «Tur» og datoen. Da holder det å vise datoen.
+    return [{id: crypto.randomUUID(), navn: navn === 'Tur ' + when({start}) ? undefined : navn, start, slutt: tider.at(-1) ?? null, p}];
+  });
+  return {pkt, turer};
+}
+$('imp').onclick = () => $('fil').click();
+$('fil').onchange = async () => {
+  const files = [...$('fil').files], info = t => { $('impInfo').textContent = t; };
+  $('fil').value = '';
+  if (!files.length) return;
+  info('Leser filen …');
+  const pkt = [], turer = [];
+  for (const f of files) {
+    try {
+      if (f.size > 20e6) throw Error('For stor');
+      const g = parseGpx(await f.text());
+      pkt.push(...g.pkt); turer.push(...g.turer);
+    } catch { info(`Kan ikke lese «${f.name}». Er det en GPX-fil på under 20 MB?`); return; }
+  }
+  if (!pkt.length && !turer.length) { info('Fant ingen punkter eller turer i filen.'); return; }
+  // Hopp over det som ligger her fra før.
+  const old = read('hoydekart.turer', []), nyeP = [], nyeT = [];
+  for (const q of pkt) if (![...punkter, ...nyeP].some(x => x.navn === q.navn && x.lat === q.lat && x.lng === q.lng)) nyeP.push(q);
+  const sig = t => JSON.stringify([t.p[0].slice(0, 3), t.p.at(-1).slice(0, 3)]);
+  const kjent = new Set(old.map(sig));
+  for (const t of turer) if (!kjent.has(sig(t))) { kjent.add(sig(t)); nyeT.push(t); }
+  if (!nyeP.length && !nyeT.length) { info('Alt i filen ligger her fra før.'); return; }
+  const allP = [...nyeP, ...punkter];
+  // Prøveplassen sikrer at det fortsatt er rom til å registrere en ny tur.
+  const ok = write(PKT, allP) && write('hoydekart.turer', [...nyeT, ...old]) && write('hoydekart.plass', '0'.repeat(400000));
+  write('hoydekart.plass', null);
+  if (!ok) {
+    write('hoydekart.turer', old); write(PKT, punkter);
+    info('Det er ikke nok plass på denne enheten. Slett noen turer, og prøv igjen.');
+    return;
+  }
+  punkter = allP; drawPins(); info(''); $('dlg').close();
+  const antall = [nyeP.length && nyeP.length + (nyeP.length === 1 ? ' punkt' : ' punkter'), nyeT.length && nyeT.length + (nyeT.length === 1 ? ' tur' : ' turer')].filter(Boolean);
+  flash('Importerte ' + antall.join(' og ') + '.');
+  if (nyeT.length) open(nyeT[0]); else openPkt(nyeP[0]);
+};
 $('mine').onclick = () => {
+  $('impInfo').textContent = '';
   const all = read('hoydekart.turer', []);
   $('liste').replaceChildren(...all.map(t => {
     const b = document.createElement('button'), s = document.createElement('small');
-    s.textContent = km(t) + ' km · ' + clock(t.slutt - t.start);
-    b.append(when(t), s);
+    s.textContent = (t.navn ? when(t) + ' · ' : '') + km(t) + ' km · ' + took(t);
+    b.append(t.navn || when(t), s);
     b.onclick = () => { $('dlg').close(); open(t); };
     return b;
   }));
@@ -1025,7 +1096,7 @@ async function onPos({coords: c}) {
     dot.setLatLng(p); ring.setLatLng(p).setRadius(c.accuracy);
     if (follow) map.panTo(p);
   }
-  if (!msg.textContent.endsWith('er lagret.')) say('');
+  if (Date.now() > flashTil) say('');
   if (tur) addPoint(c);
   if (valgt) showWay();
   // Nytt oppslag etter 5 meters bevegelse, høyst hvert 3. sekund.

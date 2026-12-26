@@ -678,6 +678,10 @@ html,body,#map{height:100%;margin:0}
 #valg label{display:flex;gap:12px;align-items:center;min-height:48px;margin:0}
 #valg input{flex:none;width:22px;min-height:22px;margin:0;accent-color:#13242e}
 #valg small{display:block;font-size:14px}
+#utenT{margin-top:16px}#utsnitt{display:grid;gap:8px;margin-bottom:16px}
+#utsnitt div{display:flex;gap:8px}#utsnitt button{box-shadow:none;background:#eaf0ee;color:#13242e;border-radius:10px}
+#utsnitt .apne{flex:1;text-align:left;padding:10px 14px;overflow-wrap:anywhere}#utsnitt small{display:block;font-size:14px;font-weight:400}
+#ned progress{width:100%;height:12px;accent-color:#d6127e}
 #brattRad{border-top:1px solid #c5cfcc;margin-top:8px;padding-top:8px}
 #farger{display:grid;grid-template-columns:repeat(3,auto);gap:6px 8px;margin:8px 0;font-size:14px;white-space:nowrap}
 #farger i{display:inline-block;width:16px;height:16px;margin-right:6px;border-radius:4px;vertical-align:-3px;border:1px solid #0004}
@@ -718,6 +722,13 @@ input{width:100%;box-sizing:border-box;min-height:48px;padding:0 12px;border:1px
     <div class="tall"><div><b id="visTid"></b><span>tid</span></div><div><b id="visKm"></b><span>km</span></div><div><b id="visOpp"></b><span>meter opp</span></div></div>
     <div class="rad"><button id="slett" class="lys">Slett</button><button id="gpx" class="lys">Eksporter</button><button id="lukk">Lukk</button></div>
   </div>
+  <div id="ned" class="kort" hidden>
+    <p><b>Flytt og zoom kartet.</b> Alt du ser på skjermen, lastes ned.</p>
+    <label for="nedNavn">Navn</label><input id="nedNavn" maxlength="60" autocomplete="off">
+    <p id="nedInfo" role="status" style="margin-top:8px"></p>
+    <progress id="nedBar" value="0" max="1" hidden aria-label="Nedlasting"></progress>
+    <div class="rad"><button id="nedAvbryt" class="lys">Avbryt</button><button id="nedStart">Last ned</button></div>
+  </div>
   <div id="pkt" class="kort" hidden>
     <p id="pktNavn"></p>
     <p id="pktHvor"></p>
@@ -728,7 +739,8 @@ input{width:100%;box-sizing:border-box;min-height:48px;padding:0 12px;border:1px
 </div>
 <dialog id="kartDlg" aria-labelledby="kartT"><h2 id="kartT">Velg kart</h2><div id="valg"></div>
   <div id="forklaring" hidden><div id="farger"></div><p>Viser hvor bratt terrenget er, ikke skredfaren i dag. Sjekk alltid <a href="https://www.varsom.no" target="_blank" rel="noopener">varsom.no</a>.</p></div>
-  <div class="rad"><button id="kartLukk">Lukk</button></div></dialog>
+  <h2 id="utenT">Kart uten dekning</h2><div id="utsnitt"></div>
+  <div class="rad"><button id="nyttUts" class="lys">Last ned utsnitt</button><button id="kartLukk">Lukk</button></div></dialog>
 <dialog id="nytt" aria-labelledby="nyttT"><form id="nyttForm"><h2 id="nyttT">Lagre punkt</h2>
   <label for="navn">Navn</label><input id="navn" maxlength="60" autocomplete="off">
   <p id="nyttInfo" role="status"></p>
@@ -767,31 +779,78 @@ const label = (m, note) => dot.setTooltipContent(
 const key = t => t.id ?? t.start;
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const write = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+// ---- Kartlag som bruker nedlastede bilder først ----
+const UTS = 'hoydekart.utsnitt', CACHE = 'hoydekart-utsnitt-';
+let utsnitt = read(UTS, []); // [{id, navn, kart, bratt, omr: [sør, vest, nord, øst], antall, bytes}]
+const lagret = async url => {
+  if (!utsnitt.length || !self.caches) return null;
+  try { return (await (await caches.match(url))?.blob()) || null; } catch { return null; }
+};
+const Lag = L.TileLayer.extend({
+  createTile(c, done) {
+    const img = document.createElement('img'), url = this.getTileUrl(c);
+    img.alt = ''; img.referrerPolicy = 'strict-origin-when-cross-origin';
+    const vis = blob => {
+      const u = URL.createObjectURL(blob);
+      img.onload = () => { URL.revokeObjectURL(u); done(null, img); };
+      img.onerror = () => done(Error('Ødelagt bilde'), img);
+      img.src = u;
+    };
+    lagret(url).then(blob => {
+      if (blob) return vis(blob);
+      img.onload = () => done(null, img);
+      img.onerror = async () => {
+        const grov = await this.forstorr(c);
+        if (grov) vis(grov); else done(Error('Fant ikke kartbildet'), img);
+      };
+      img.src = url;
+    });
+    return img;
+  },
+  // Uten bilde på dette nivået: forstørr en del av et lagret bilde fra et grovere nivå.
+  async forstorr({x, y, z}) {
+    for (let n = 1; n <= 6 && z - n >= 0; n++) {
+      const blob = await lagret(L.Util.template(this._url, {x: x >> n, y: y >> n, z: z - n}));
+      if (!blob) continue;
+      const d = 256 / 2 ** n, c = document.createElement('canvas');
+      c.width = c.height = 256;
+      try {
+        const i = new Image(), u = URL.createObjectURL(blob);
+        i.src = u; await i.decode(); URL.revokeObjectURL(u);
+        c.getContext('2d').drawImage(i, (x & (2 ** n - 1)) * d, (y & (2 ** n - 1)) * d, d, d, 0, 0, 256, 256);
+      } catch { return null; }
+      return new Promise(r => c.toBlob(r));
+    }
+    return null;
+  },
+});
+
 // ---- Kartvalg ----
 const valg = {kart: 'topo', bratt: false, ...read('hoydekart.kart', {})};
 if (!KART.some(k => k[0] === valg.kart)) valg.kart = 'topo';
 let bunn = null;
-const bratt = L.tileLayer('https://gis3.nve.no/arcgis/rest/services/wmts/Bratthet_2024/MapServer/tile/{z}/{y}/{x}',
+const bratt = new Lag('https://gis3.nve.no/arcgis/rest/services/wmts/Bratthet_2024/MapServer/tile/{z}/{y}/{x}',
   {maxZoom: 18, maxNativeZoom: 16, opacity: .5, zIndex: 2, attribution: 'Bratthet: <a href="https://www.nve.no">NVE</a>'});
 function visKart() {
   const [, , , url, attribution] = KART.find(k => k[0] === valg.kart);
   bunn?.remove();
-  bunn = L.tileLayer(url, {maxZoom: 18, zIndex: 1, attribution, referrerPolicy: 'strict-origin-when-cross-origin'}).addTo(map);
+  bunn = new Lag(url, {maxZoom: 18, zIndex: 1, attribution}).addTo(map);
   if (valg.bratt) bratt.addTo(map); else bratt.remove();
   $('forklaring').hidden = !valg.bratt;
+  beregn();
 }
 $('valg').innerHTML = KART.map(([k, navn, om]) => `<label><input type="radio" name="kart" id="kart-${k}" value="${k}"><span>${navn}<small>${om}</small></span></label>`).join('')
   + '<div id="brattRad"><label><input type="checkbox" id="bratt"><span>Vis bratthet<small>Farger bratte områder, bare i Norge</small></span></label></div>';
 $('farger').innerHTML = [['#38a800', 'Under 30°'], ['#ffff00', '30–35°'], ['#ffaa00', '35–40°'], ['#ff5500', '40–45°'], ['#ff0000', '45–50°'], ['#730000', 'Over 50°']]
   .map(([f, t]) => `<span><i style="background:${f}"></i>${t}</span>`).join('');
-$('kart-' + valg.kart).checked = true; $('bratt').checked = valg.bratt;
+const merk = () => { $('kart-' + valg.kart).checked = true; $('bratt').checked = valg.bratt; };
+merk();
 $('valg').onchange = e => {
   if (e.target.id === 'bratt') valg.bratt = e.target.checked; else valg.kart = e.target.value;
   write('hoydekart.kart', valg); visKart();
 };
-$('kart').onclick = () => $('kartDlg').showModal();
+$('kart').onclick = () => { listUtsnitt(); $('kartDlg').showModal(); };
 $('kartLukk').onclick = () => $('kartDlg').close();
-visKart();
 
 let pos = null, tur = read('hoydekart.pagaende', null), vist = null, lock = null;
 const line = (color, weight) => L.polyline([], {color, weight, interactive: false}).addTo(map);
@@ -866,8 +925,9 @@ async function fill(t) {
   }
 }
 
+const sov = () => { if (!tur && !laster) { lock?.release().catch(() => {}); lock = null; } };
 async function awake() {
-  try { if (tur && document.visibilityState === 'visible') lock = await navigator.wakeLock?.request('screen'); } catch { /* ikke støttet */ }
+  try { if ((tur || laster) && document.visibilityState === 'visible') lock = await navigator.wakeLock?.request('screen'); } catch { /* ikke støttet */ }
 }
 function showRec() {
   $('na').hidden = !tur;
@@ -904,7 +964,7 @@ $('tur').onclick = () => {
     return;
   }
   tur = null; write('hoydekart.pagaende', null);
-  lock?.release().catch(() => {}); lock = null;
+  sov();
   showRec();
   if (t.p.length > 1) open(t); else say('Turen ble ikke lagret, fordi du ikke har flyttet deg.');
 };
@@ -1157,6 +1217,132 @@ function onErr(e) {
 
 map.on('dragstart', () => { follow = false; me.hidden = !dot; });
 me.onclick = () => { follow = true; me.hidden = true; map.setView(dot.getLatLng(), Math.max(map.getZoom(), 15)); };
+
+// ---- Nedlasting av kartutsnitt ----
+const MAKS = 1500, SNITT = 70e3; // høyst så mange kartbilder, og omtrentlig størrelse per bilde
+const mb = b => Math.max(1, Math.round(b / 1e6)) + ' MB';
+const navnPa = k => KART.find(x => x[0] === k)[1];
+let plan = null, laster = null, jobb = null;
+// Alle kartbilder i området, fra oversikt og ned til nivå zMax.
+function bilder(omr, zMax) {
+  const ut = [], kilder = [KART.find(k => k[0] === valg.kart)[3], ...(valg.bratt ? [bratt._url] : [])];
+  for (let z = 6; z <= zMax; z++) {
+    const a = map.project(omr.getNorthWest(), z).divideBy(256).floor(), b = map.project(omr.getSouthEast(), z).divideBy(256).floor(), n = 2 ** z - 1;
+    for (let x = Math.max(0, a.x); x <= Math.min(n, b.x); x++) for (let y = Math.max(0, a.y); y <= Math.min(n, b.y); y++) {
+      for (const k of kilder) ut.push(L.Util.template(k, {x, y, z}));
+      if (ut.length > MAKS) return null;
+    }
+  }
+  return ut;
+}
+function beregn() {
+  if ($('ned').hidden || jobb) return;
+  plan = null;
+  const omr = map.getBounds();
+  if (valg.kart === 'osm') $('nedInfo').textContent = 'OpenStreetMap tillater ikke nedlasting. Trykk «Kart» og velg et annet kart.';
+  else {
+    for (let z = 16; z >= 13 && !plan; z--) { const b = bilder(omr, z); if (b) plan = {b, z, omr}; }
+    $('nedInfo').textContent = !plan ? 'Området er for stort. Zoom inn.'
+      : `${navnPa(valg.kart)}${valg.bratt ? ' med bratthet' : ''} · ca. ${mb(plan.b.length * SNITT)} · ${{16: 'alle detaljer', 15: 'mange detaljer', 14: 'færre detaljer', 13: 'grovt kart'}[plan.z]}` + (plan.z < 15 ? '. Zoom inn for flere detaljer.' : '');
+  }
+  $('nedStart').disabled = !plan;
+}
+map.on('moveend', beregn);
+$('nyttUts').onclick = () => {
+  $('kartDlg').close();
+  if (jobb) return;
+  if (!self.caches) return flash('Nettleseren støtter ikke nedlasting av kart.');
+  close(); closePkt(); follow = false; me.hidden = !dot;
+  $('nedNavn').value = 'Utsnitt ' + (utsnitt.length + 1); $('nedNavn').disabled = false;
+  $('nedBar').hidden = true; $('nedStart').textContent = 'Last ned'; $('ned').hidden = false;
+  beregn();
+};
+function ferdig() { jobb = plan = laster = null; $('ned').hidden = true; sov(); }
+$('nedAvbryt').onclick = async () => {
+  const j = jobb;
+  laster?.abort(); ferdig();
+  if (j) { j.stoppet = true; await caches.delete(CACHE + j.id); }
+};
+$('nedStart').onclick = async () => {
+  if (!jobb) {
+    if (!plan) return;
+    const o = plan.omr;
+    jobb = {id: crypto.randomUUID(), navn: $('nedNavn').value.trim() || 'Utsnitt', kart: valg.kart, bratt: valg.bratt,
+      omr: [o.getSouth(), o.getWest(), o.getNorth(), o.getEast()], b: plan.b, neste: 0, om: [], klar: 0, bytes: 0};
+    navigator.storage?.persist?.().catch(() => {});
+  }
+  const j = jobb, ab = laster = new AbortController();
+  $('nedNavn').disabled = $('nedStart').disabled = true; $('nedBar').hidden = false; $('nedBar').max = j.b.length;
+  awake();
+  let feil = null;
+  const vis = () => { $('nedBar').value = j.klar; $('nedInfo').textContent = `Laster ned … ${Math.floor(j.klar / j.b.length * 100)} % · ${mb(j.bytes)}. La appen være åpen.`; };
+  vis();
+  const cache = await caches.open(CACHE + j.id);
+  const hent = async url => {
+    for (let n = 0; ; n++) {
+      try {
+        const r = await fetch(url, {cache: 'reload', signal: AbortSignal.any ? AbortSignal.any([ab.signal, AbortSignal.timeout(20000)]) : ab.signal});
+        if (r.status === 404) return; // ingen bilder her, for eksempel bratthet på havet
+        if (!r.ok) throw Error(r.status);
+        const blob = await r.blob();
+        await cache.put(url, new Response(blob, {headers: {'content-type': blob.type}}));
+        j.bytes += blob.size;
+        return;
+      } catch (e) {
+        if (ab.signal.aborted || e.name === 'QuotaExceededError' || n === 2) throw e;
+        await new Promise(r => setTimeout(r, 1000 * (n + 1)));
+      }
+    }
+  };
+  // Fire om gangen, for ikke å belaste karttjenestene.
+  await Promise.all(Array.from({length: 4}, async () => {
+    while (!feil && !ab.signal.aborted) {
+      const url = j.om.pop() ?? j.b[j.neste++];
+      if (!url) return;
+      try { await hent(url); j.klar++; if (jobb === j) vis(); } catch (e) { j.om.push(url); feil ??= e; }
+    }
+  }));
+  if (j.stoppet || jobb !== j) { await caches.delete(CACHE + j.id); return; }
+  laster = null; sov();
+  if (feil) {
+    $('nedInfo').textContent = feil.name === 'QuotaExceededError' ? 'Det er ikke nok plass på telefonen. Avbryt, og velg et mindre område.'
+      : `Nedlastingen stoppet på ${Math.floor(j.klar / j.b.length * 100)} %. Sjekk dekningen, og prøv igjen.`;
+    $('nedStart').textContent = 'Fortsett'; $('nedStart').disabled = false;
+    return;
+  }
+  const {id, navn, kart, bratt: br, omr, bytes} = j;
+  const ny = [{id, navn, kart, bratt: br, omr, bytes}, ...utsnitt];
+  if (!write(UTS, ny)) { await caches.delete(CACHE + id); ferdig(); return flash('Får ikke lagret utsnittet på denne enheten.'); }
+  utsnitt = ny; ferdig();
+  flash(`«${navn}» er lastet ned (${mb(bytes)}).`);
+};
+function listUtsnitt() {
+  $('nyttUts').disabled = !!jobb;
+  $('utsnitt').replaceChildren(...utsnitt.map(u => {
+    const rad = document.createElement('div'), a = document.createElement('button'), s = document.createElement('small'), x = document.createElement('button');
+    a.className = 'apne'; s.textContent = `${navnPa(u.kart)}${u.bratt ? ' med bratthet' : ''} · ${mb(u.bytes)}`;
+    a.append(u.navn, s);
+    a.onclick = () => {
+      $('kartDlg').close();
+      valg.kart = u.kart; valg.bratt = u.bratt; write('hoydekart.kart', valg); merk(); visKart();
+      follow = false; me.hidden = !dot;
+      map.fitBounds([[u.omr[0], u.omr[1]], [u.omr[2], u.omr[3]]]);
+    };
+    x.textContent = 'Slett'; x.setAttribute('aria-label', 'Slett ' + u.navn);
+    x.onclick = async () => {
+      if (!confirm(`Vil du slette «${u.navn}» fra telefonen?`)) return;
+      utsnitt = utsnitt.filter(q => q !== u); write(UTS, utsnitt); listUtsnitt();
+      await caches.delete(CACHE + u.id);
+    };
+    rad.append(a, x);
+    return rad;
+  }));
+  if (!utsnitt.length) $('utsnitt').textContent = 'Last ned kartet for et område før turen, så virker det uten nett.';
+}
+visKart();
+// Rydd bort halvferdige nedlastinger fra sist.
+self.caches?.keys().then(ks => ks.forEach(k => { if (k.startsWith(CACHE) && k !== CACHE + jobb?.id && !utsnitt.some(u => CACHE + u.id === k)) caches.delete(k); })).catch(() => {});
+navigator.serviceWorker?.register('sw.js').catch(() => {});
 
 drawPins(); showRec(); awake(); // fortsetter en tur som pågikk da siden ble lukket
 if (!window.isSecureContext) say('Siden må åpnes med https for å kunne bruke posisjonen din.');

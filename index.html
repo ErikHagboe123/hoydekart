@@ -682,7 +682,7 @@ button.stopp{background:#c4121f}
 button:focus-visible{outline:3px solid #d6127e;outline-offset:2px}
 .rad{display:flex;gap:10px}.rad button{flex:1}
 .kort{background:#fff;border-radius:14px;padding:12px 16px;box-shadow:0 2px 10px #0005}
-.kort p{margin:0 0 6px}.kort .rad{margin-top:12px}
+.kort p{margin:0 0 6px}.kort .rad{margin-top:12px}.kort .rad button{padding:0 8px}
 .tall{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .tall b{display:block;font-size:22px;line-height:1.2;font-variant-numeric:tabular-nums}.tall span{font-size:14px}
 dialog{width:min(460px,calc(100% - 24px));max-height:80%;box-sizing:border-box;border:0;border-radius:14px;padding:16px;font:16px/1.4 system-ui,sans-serif;color:#13242e;background:#fff}
@@ -704,7 +704,7 @@ dialog h2{margin:0 0 12px;font-size:22px}
   <div id="vis" class="kort" hidden>
     <p id="visNavn"></p>
     <div class="tall"><div><b id="visTid"></b><span>tid</span></div><div><b id="visKm"></b><span>km</span></div><div><b id="visOpp"></b><span>meter opp</span></div></div>
-    <div class="rad"><button id="slett" class="lys">Slett</button><button id="lukk">Lukk</button></div>
+    <div class="rad"><button id="slett" class="lys">Slett</button><button id="gpx" class="lys">Eksporter</button><button id="lukk">Lukk</button></div>
   </div>
   <div class="rad"><button id="tur" disabled>Start tur</button><button id="mine" class="lys">Mine turer</button></div>
 </div>
@@ -848,6 +848,33 @@ $('slett').onclick = () => {
   if (!confirm('Vil du slette denne turen for godt?')) return;
   write('hoydekart.turer', read('hoydekart.turer', []).filter(x => x.start !== vist.start));
   close();
+};
+// ---- Eksport som GPX ----
+function gpx(t) {
+  const pts = t.p.map(([lat, lng, tid, z]) => `      <trkpt lat="${lat}" lon="${lng}">${z == null ? '' : `<ele>${z}</ele>`}<time>${new Date(tid).toISOString()}</time></trkpt>`);
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Høyden min" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><time>${new Date(t.start).toISOString()}</time></metadata>
+  <trk>
+    <name>Tur ${when(t)}</name>
+    <trkseg>
+${pts.join('\n')}
+    </trkseg>
+  </trk>
+</gpx>
+`;
+}
+$('gpx').onclick = async () => {
+  const d = new Date(vist.start), two = n => String(n).padStart(2, '0');
+  const name = `tur-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}.gpx`;
+  const file = new File([gpx(vist)], name, {type: 'application/gpx+xml'});
+  // Delemenyen der den finnes, ellers vanlig nedlasting.
+  if (navigator.canShare?.({files: [file]})) {
+    try { await navigator.share({files: [file]}); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'), url = URL.createObjectURL(file);
+  a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 };
 $('mine').onclick = () => {
   const all = read('hoydekart.turer', []);

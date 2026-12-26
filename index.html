@@ -674,7 +674,13 @@ html,body,#map{height:100%;margin:0}
 #msg{position:fixed;z-index:1000;top:calc(12px + env(safe-area-inset-top));left:16px;right:16px;max-width:420px;margin:auto;box-sizing:border-box;padding:12px 16px;border-radius:10px;background:#fff;color:#13242e;font:16px/1.4 system-ui,sans-serif;box-shadow:0 2px 10px #0005}
 #ui{position:fixed;z-index:1000;left:12px;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:460px;margin:auto;display:grid;gap:10px;pointer-events:none;font:16px/1.4 system-ui,sans-serif;color:#13242e}
 #ui>*{pointer-events:auto}
-#me{justify-self:end}
+#ui>.topp{display:flex;justify-content:space-between;pointer-events:none}.topp button{pointer-events:auto}
+#valg label{display:flex;gap:12px;align-items:center;min-height:48px;margin:0}
+#valg input{flex:none;width:22px;min-height:22px;margin:0;accent-color:#13242e}
+#valg small{display:block;font-size:14px}
+#brattRad{border-top:1px solid #c5cfcc;margin-top:8px;padding-top:8px}
+#farger{display:grid;grid-template-columns:repeat(3,auto);gap:6px 8px;margin:8px 0;font-size:14px;white-space:nowrap}
+#farger i{display:inline-block;width:16px;height:16px;margin-right:6px;border-radius:4px;vertical-align:-3px;border:1px solid #0004}
 button{min-height:48px;padding:0 18px;border:0;border-radius:24px;background:#13242e;color:#fff;font:600 16px system-ui,sans-serif;box-shadow:0 2px 8px #0006;touch-action:manipulation}
 button:disabled{background:#6b7880}
 button.lys{background:#fff;color:#13242e}
@@ -685,7 +691,7 @@ button:focus-visible{outline:3px solid #d6127e;outline-offset:2px}
 .kort p{margin:0 0 6px}.kort .rad{margin-top:12px}.kort .rad button{padding:0 8px}
 .tall{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .tall b{display:block;font-size:22px;line-height:1.2;font-variant-numeric:tabular-nums}.tall span{font-size:14px}
-dialog{width:min(460px,calc(100% - 24px));max-height:80%;box-sizing:border-box;border:0;border-radius:14px;padding:16px;font:16px/1.4 system-ui,sans-serif;color:#13242e;background:#fff}
+dialog{width:min(460px,calc(100% - 24px));max-height:calc(100% - 24px);box-sizing:border-box;border:0;border-radius:14px;padding:16px;font:16px/1.4 system-ui,sans-serif;color:#13242e;background:#fff}
 dialog h2{margin:0 0 12px;font-size:22px}
 #liste,#punkter{display:grid;gap:8px;margin-bottom:16px}
 #liste button,#punkter button{overflow-wrap:anywhere;border-radius:10px;padding:10px 14px;text-align:left;background:#eaf0ee;color:#13242e;box-shadow:none}
@@ -702,7 +708,7 @@ input{width:100%;box-sizing:border-box;min-height:48px;padding:0 12px;border:1px
 <div id="map"></div>
 <div id="msg" role="status">Finner posisjonen din …</div>
 <div id="ui">
-  <button id="me" hidden>Følg meg</button>
+  <div class="topp"><button id="kart" class="lys">Kart</button><button id="me" hidden>Følg meg</button></div>
   <div id="na" class="kort" hidden>
     <p id="naNavn">Tur pågår. La skjermen være på.</p>
     <div class="tall"><div><b id="naTid"></b><span>tid</span></div><div><b id="naKm"></b><span>km</span></div><div><b id="naOpp"></b><span>meter opp</span></div></div>
@@ -720,6 +726,9 @@ input{width:100%;box-sizing:border-box;min-height:48px;padding:0 12px;border:1px
   </div>
   <div class="rad"><button id="tur" disabled>Start tur</button><button id="lagre" class="lys" disabled>Lagre punkt</button><button id="mine" class="lys">Lagret</button></div>
 </div>
+<dialog id="kartDlg" aria-labelledby="kartT"><h2 id="kartT">Velg kart</h2><div id="valg"></div>
+  <div id="forklaring" hidden><div id="farger"></div><p>Viser hvor bratt terrenget er, ikke skredfaren i dag. Sjekk alltid <a href="https://www.varsom.no" target="_blank" rel="noopener">varsom.no</a>.</p></div>
+  <div class="rad"><button id="kartLukk">Lukk</button></div></dialog>
 <dialog id="nytt" aria-labelledby="nyttT"><form id="nyttForm"><h2 id="nyttT">Lagre punkt</h2>
   <label for="navn">Navn</label><input id="navn" maxlength="60" autocomplete="off">
   <p id="nyttInfo" role="status"></p>
@@ -736,8 +745,14 @@ input{width:100%;box-sizing:border-box;min-height:48px;padding:0 12px;border:1px
 const $ = id => document.getElementById(id), msg = $('msg'), me = $('me');
 const map = L.map('map', {zoomControl: false}).setView([64.5, 12], 5);
 map.attributionControl.setPosition('topright');
-L.tileLayer('https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/{z}/{y}/{x}.png',
-  {maxZoom: 18, attribution: '© <a href="https://www.kartverket.no">Kartverket</a>'}).addTo(map);
+const kv = '© <a href="https://www.kartverket.no">Kartverket</a>', kvUrl = l => `https://cache.kartverket.no/v1/wmts/1.0.0/${l}/default/webmercator/{z}/{y}/{x}.png`;
+const KART = [ // [nøkkel, navn, forklaring, adresse, kilde]
+  ['topo', 'Topografisk', 'Turer generelt', kvUrl('topo'), kv],
+  ['toporaster', 'Turkart', 'Ligner på papirkartet', kvUrl('toporaster'), kv],
+  ['topograatone', 'Gråtone', 'Ruter og punkter synes godt', kvUrl('topograatone'), kv],
+  ['sjokartraster', 'Sjøkart', 'Kysten. Ikke bruk det som eneste navigasjon', kvUrl('sjokartraster'), kv],
+  ['osm', 'OpenStreetMap', 'Byer og utlandet', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'],
+];
 
 let dot, ring, follow = true, last = null, lastTry = 0, busy = false, height = null;
 let flashTil = 0;
@@ -752,6 +767,32 @@ const label = (m, note) => dot.setTooltipContent(
 const key = t => t.id ?? t.start;
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const write = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+// ---- Kartvalg ----
+const valg = {kart: 'topo', bratt: false, ...read('hoydekart.kart', {})};
+if (!KART.some(k => k[0] === valg.kart)) valg.kart = 'topo';
+let bunn = null;
+const bratt = L.tileLayer('https://gis3.nve.no/arcgis/rest/services/wmts/Bratthet_2024/MapServer/tile/{z}/{y}/{x}',
+  {maxZoom: 18, maxNativeZoom: 16, opacity: .5, zIndex: 2, attribution: 'Bratthet: <a href="https://www.nve.no">NVE</a>'});
+function visKart() {
+  const [, , , url, attribution] = KART.find(k => k[0] === valg.kart);
+  bunn?.remove();
+  bunn = L.tileLayer(url, {maxZoom: 18, zIndex: 1, attribution, referrerPolicy: 'strict-origin-when-cross-origin'}).addTo(map);
+  if (valg.bratt) bratt.addTo(map); else bratt.remove();
+  $('forklaring').hidden = !valg.bratt;
+}
+$('valg').innerHTML = KART.map(([k, navn, om]) => `<label><input type="radio" name="kart" id="kart-${k}" value="${k}"><span>${navn}<small>${om}</small></span></label>`).join('')
+  + '<div id="brattRad"><label><input type="checkbox" id="bratt"><span>Vis bratthet<small>Farger bratte områder, bare i Norge</small></span></label></div>';
+$('farger').innerHTML = [['#38a800', 'Under 30°'], ['#ffff00', '30–35°'], ['#ffaa00', '35–40°'], ['#ff5500', '40–45°'], ['#ff0000', '45–50°'], ['#730000', 'Over 50°']]
+  .map(([f, t]) => `<span><i style="background:${f}"></i>${t}</span>`).join('');
+$('kart-' + valg.kart).checked = true; $('bratt').checked = valg.bratt;
+$('valg').onchange = e => {
+  if (e.target.id === 'bratt') valg.bratt = e.target.checked; else valg.kart = e.target.value;
+  write('hoydekart.kart', valg); visKart();
+};
+$('kart').onclick = () => $('kartDlg').showModal();
+$('kartLukk').onclick = () => $('kartDlg').close();
+visKart();
+
 let pos = null, tur = read('hoydekart.pagaende', null), vist = null, lock = null;
 const line = (color, weight) => L.polyline([], {color, weight, interactive: false}).addTo(map);
 const visLine = line('#1f5fd0', 5), turLine = line('#d6127e', 5);
@@ -799,6 +840,8 @@ function addPoint(c) {
 }
 
 // Henter manglende høyder, opptil 50 punkter om gangen. Uten dekning prøves det igjen senere.
+// På sjøen oppgir Kartverket havbunnen. Da er du på 0 moh.
+const moh = q => q?.terreng === 'Havflate' ? 0 : Number.isFinite(q?.z) ? q.z : undefined;
 let filling = false;
 async function fill(t) {
   if (filling) return;
@@ -811,7 +854,7 @@ async function fill(t) {
       if (!r.ok) throw Error(r.status);
       const got = (await r.json()).punkter;
       if (got?.length !== hull.length) throw Error('Uventet svar');
-      hull.forEach((q, i) => { q[3] = Number.isFinite(got[i].z) ? got[i].z : undefined; }); // undefined: ingen høyde her
+      hull.forEach((q, i) => { q[3] = moh(got[i]); }); // undefined: ingen høyde her
     }
   } catch { /* prøver igjen ved neste punkt eller når turen åpnes */ }
   filling = false;
@@ -1080,8 +1123,7 @@ async function terrain(p) {
   const r = await fetch(`https://ws.geonorge.no/hoydedata/v1/punkt?koordsys=4258&nord=${p.lat}&ost=${p.lng}`,
     {signal: AbortSignal.timeout(10000)});
   if (!r.ok) throw Error(r.status);
-  const z = (await r.json()).punkter?.[0]?.z;
-  return Number.isFinite(z) ? z : null;
+  return moh((await r.json()).punkter?.[0]) ?? null;
 }
 
 async function onPos({coords: c}) {
